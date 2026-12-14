@@ -1,0 +1,134 @@
+name: Prynt Probe iPhone 5s
+"on":
+  push:
+    paths:
+      - .github/workflows/prynt.yml
+  workflow_dispatch:
+permissions: {}
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Build and check iOS 12 app
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dev in /Applications/Xcode_16.{4,3,2,1,0}.app/Contents/Developer; do
+            if [[ -d "$dev" ]]; then export DEVELOPER_DIR="$dev"; break; fi
+          done
+          xcodebuild -version
+          cat > main.m <<'SOURCE'
+          #import <UIKit/UIKit.h>
+          #import <ExternalAccessory/ExternalAccessory.h>
+          
+          @interface Probe : UIViewController
+          @property(nonatomic,strong) UITextView *report;
+          @end
+          
+          @implementation Probe
+          - (void)viewDidLoad {
+              [super viewDidLoad];
+              self.title = @"Prynt · 配件检测";
+              self.report = [[UITextView alloc] initWithFrame:self.view.bounds];
+              self.report.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+              self.report.font = [UIFont systemFontOfSize:16];
+              self.report.editable = NO;
+              self.report.textContainerInset = UIEdgeInsetsMake(16,12,24,12);
+              [self.view addSubview:self.report];
+              self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+                  initWithTitle:@"刷新" style:UIBarButtonItemStylePlain target:self action:@selector(scan)];
+              self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
+                  initWithTitle:@"复制" style:UIBarButtonItemStylePlain target:self action:@selector(copyReport)];
+              for (NSString *event in @[EAAccessoryDidConnectNotification,
+                                        EAAccessoryDidDisconnectNotification,
+                                        UIApplicationDidBecomeActiveNotification]) {
+                  [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(changed:)
+                                                              name:event object:nil];
+              }
+              [[EAAccessoryManager sharedAccessoryManager] registerForLocalNotifications];
+              [self scan];
+          }
+          - (void)changed:(NSNotification *)event {
+              dispatch_async(dispatch_get_main_queue(), ^{ [self scan]; });
+          }
+          - (void)copyReport {
+              [UIPasteboard generalPasteboard].string = self.report.text;
+              self.navigationItem.leftBarButtonItem.title = @"已复制";
+          }
+          - (void)scan {
+              self.navigationItem.leftBarButtonItem.title = @"复制";
+              NSArray *items = [EAAccessoryManager sharedAccessoryManager].connectedAccessories;
+              NSMutableString *s = [NSMutableString stringWithFormat:@"iOS %@   ·   可见配件 %lu\n\n",
+                  [UIDevice currentDevice].systemVersion, (unsigned long)items.count];
+              if (!items.count) {
+                  [s appendString:@"请解锁手机，给 Prynt 充电并开机，重新插好后等待几秒再刷新。\n\n若仍为空，可能与系统的配件可见性、协议声明或连接状态有关。"];
+              }
+              for (EAAccessory *a in items) {
+                  NSString *names = [a.protocolStrings componentsJoinedByString:@"\n"];
+                  [s appendFormat:@"%@\n厂商  %@\n型号  %@\n固件  %@\n硬件  %@\n协议名\n%@\n\n",
+                      a.name ?: @"未知配件", a.manufacturer ?: @"—", a.modelNumber ?: @"—",
+                      a.firmwareRevision ?: @"—", a.hardwareRevision ?: @"—",
+                      names.length ? names : @"系统未返回协议名"];
+              }
+              self.report.text = s;
+          }
+          @end
+          
+          @interface App : UIResponder <UIApplicationDelegate>
+          @property(nonatomic,strong) UIWindow *window;
+          @end
+          @implementation App
+          - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
+              self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+              self.window.rootViewController = [[UINavigationController alloc]
+                  initWithRootViewController:[Probe new]];
+              [self.window makeKeyAndVisible];
+              return YES;
+          }
+          @end
+          int main(int argc, char **argv) {
+              @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass([App class])); }
+          }
+          SOURCE
+          arch=arm64
+          min=12.0
+          out="$PWD/PryntProbe-$arch.ipa"
+          tmp=$(mktemp -d)
+          app="$tmp/Payload/PryntProbe.app"
+          mkdir -p "$app"
+          cat > "$app/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>org.local.pryntprobe</string>
+          <key>CFBundleName</key><string>PryntProbe</string>
+          <key>CFBundleExecutable</key><string>PryntProbe</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleVersion</key><string>1</string>
+          <key>CFBundleShortVersionString</key><string>0.1</string>
+          <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+          <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+          <key>LSRequiresIPhoneOS</key><true/>
+          <key>UIDeviceFamily</key><array><integer>1</integer></array>
+          <key>MinimumOSVersion</key><string>$min</string>
+          </dict></plist>
+          EOF
+          plutil -lint "$app/Info.plist"
+          xcrun --sdk iphoneos clang -arch "$arch" -miphoneos-version-min="$min" \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc -Os \
+            main.m -framework UIKit -framework Foundation -framework ExternalAccessory \
+            -o "$app/PryntProbe"
+          xcrun lipo "$app/PryntProbe" -verify_arch "$arch"
+          xcrun vtool -show-build "$app/PryntProbe" | tee version.txt
+          grep -Eq 'minos +12\.0(\.0)?
+          (cd "$tmp" && zip -qr probe.zip Payload)
+          unzip -t "$tmp/probe.zip"
+          cp "$tmp/probe.zip" "$out" version.txt
+          (cd "$tmp" && zip -qr probe.zip Payload)
+          unzip -t "$tmp/probe.zip"
+          cp "$tmp/probe.zip" "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PryntProbe-iOS12
+          path: PryntProbe-arm64.ipa
+          if-no-files-found: error
