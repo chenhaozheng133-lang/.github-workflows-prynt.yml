@@ -1,4 +1,4 @@
-name: Prynt Probe iPhone 5s
+name: Prynt Probe iPhone 5s (Xcode)
 "on":
   push:
     paths:
@@ -93,7 +93,7 @@ jobs:
           SOURCE
           arch=arm64
           min=12.0
-          out="$PWD/PryntProbe-$arch.ipa"
+          out="$PWD/PryntProbe-Xcode-iOS12.ipa"
           tmp=$(mktemp -d)
           app="$tmp/Payload/PryntProbe.app"
           mkdir -p "$app"
@@ -119,16 +119,14 @@ jobs:
             main.m -framework UIKit -framework Foundation -framework ExternalAccessory \
             -o "$app/PryntProbe"
           xcrun lipo "$app/PryntProbe" -verify_arch "$arch"
-          xcrun vtool -show-build "$app/PryntProbe" | tee version.txt
-          grep -Eq 'minos +12\.0(\.0)?
-          (cd "$tmp" && zip -qr probe.zip Payload)
-          unzip -t "$tmp/probe.zip"
-          cp "$tmp/probe.zip" "$out" version.txt
+          xcrun otool -l "$app/PryntProbe" | tee version.txt
+          grep -Eq '^[[:space:]]*(minos|version)[[:space:]]+12\.0(\.0)?[[:space:]]*$' version.txt
           (cd "$tmp" && zip -qr probe.zip Payload)
           unzip -t "$tmp/probe.zip"
           cp "$tmp/probe.zip" "$out"
       - uses: actions/upload-artifact@v4
         with:
-          name: PryntProbe-iOS12
-          path: PryntProbe-arm64.ipa
+          name: PryntProbe-Xcode-iOS12
+          path: PryntProbe-Xcode-iOS12.ipa
           if-no-files-found: error
+
